@@ -19,10 +19,6 @@ Testing/
 compile_commands.json
 CMakeUserPresets.json
 
-# Parity oracle local workspace
-reference/
-parity-work/
-
 # OS
 .DS_Store
 Thumbs.db
