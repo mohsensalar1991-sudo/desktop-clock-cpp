@@ -1,0 +1,149 @@
+name: Development pre-release
+
+on:
+  push:
+    branches:
+      - 'dev/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux-core:
+    name: Linux core build and tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DDESKTOPCLOCK_BUILD_APP=OFF -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+  windows-dev-release:
+    name: Windows x64 development build and pre-release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Run tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = "build/bin/Release/DesktopClockNative.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $item = Get-Item $exe
+          Write-Host ("{0} bytes" -f $item.Length)
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+          if ($text -notmatch "PerMonitorV2") { throw "Manifest missing PerMonitorV2" }
+          if ($text -notmatch "asInvoker") { throw "Manifest missing asInvoker" }
+          if ($text -notmatch "longPathAware") { throw "Manifest missing longPathAware" }
+          if ($text -notmatch "activeCodePage") { throw "Manifest missing activeCodePage" }
+      - name: Compute development build metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $cmake = Get-Content -Raw -LiteralPath "CMakeLists.txt"
+          $match = [regex]::Match($cmake, 'project\(DesktopClockNative\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+          if (-not $match.Success) { throw "Could not read project version from CMakeLists.txt" }
+          $baseVersion = $match.Groups[1].Value
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          $branch = $env:GITHUB_REF_NAME
+          $slug = ($branch -replace '^dev/', '') -replace '[^A-Za-z0-9._-]+', '-'
+          $slug = $slug.Trim('-')
+          if ([string]::IsNullOrWhiteSpace($slug)) { $slug = "dev" }
+          $devVersion = "$baseVersion-dev.$sha"
+          $tag = "dev-$slug-$env:GITHUB_RUN_ID-a$env:GITHUB_RUN_ATTEMPT"
+          $assetName = "DesktopClockNative-$devVersion-windows-x64.zip"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "base_version=$baseVersion"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "short_sha=$sha"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "dev_version=$devVersion"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "tag=$tag"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "asset_name=$assetName"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "branch=$branch"
+      - name: Package development archive
+        shell: pwsh
+        env:
+          DEV_VERSION: "${{ steps.meta.outputs.dev_version }}"
+        run: |
+          pwsh -NoProfile -File tools/Package-Release.ps1 -Executable build/bin/Release/DesktopClockNative.exe -Version $env:DEV_VERSION -OutputDirectory release
+          if ($LASTEXITCODE -ne 0) { throw "Package-Release.ps1 failed" }
+          $zip = "release/DesktopClockNative-$env:DEV_VERSION-windows-x64.zip"
+          if (-not (Test-Path -LiteralPath $zip)) { throw "Missing release archive: $zip" }
+      - name: Upload development archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: "DesktopClockNative-dev-${{ steps.meta.outputs.short_sha }}-windows-x64"
+          path: "release/DesktopClockNative-${{ steps.meta.outputs.dev_version }}-windows-x64.zip"
+          if-no-files-found: error
+      - name: Write pre-release notes
+        shell: pwsh
+        env:
+          BASE_VERSION: "${{ steps.meta.outputs.base_version }}"
+          DEV_VERSION: "${{ steps.meta.outputs.dev_version }}"
+          BRANCH: "${{ steps.meta.outputs.branch }}"
+          SHORT_SHA: "${{ steps.meta.outputs.short_sha }}"
+          ASSET_NAME: "${{ steps.meta.outputs.asset_name }}"
+        run: |
+          $notes = @(
+            "# Desktop Clock Native $env:BASE_VERSION development build",
+            "",
+            "Development pre-release build - not a stable release. main and existing stable releases are untouched.",
+            "",
+            "- Branch: $env:BRANCH",
+            "- Commit: $env:GITHUB_SHA",
+            "- Base version: $env:BASE_VERSION",
+            "- Build version: $env:DEV_VERSION",
+            "- Asset: $env:ASSET_NAME",
+            "",
+            "## Changes",
+            ""
+          )
+          $changes = @()
+          git rev-parse --verify --quiet origin/main *> $null
+          if ($LASTEXITCODE -eq 0) {
+            $changes = git log --oneline origin/main..HEAD
+          }
+          if (-not $changes) {
+            $changes = git log --oneline -n 10
+          }
+          foreach ($line in $changes) { $notes += "- $line" }
+          $notes += ""
+          $notes += "## Installation"
+          $notes += ""
+          $notes += "Download the ZIP asset, extract it and run DesktopClockNative.exe. Use release v1.0.0 for the stable version."
+          Set-Content -LiteralPath "release/PRERELEASE_NOTES.md" -Value ($notes -join "`n") -Encoding UTF8
+      - name: Publish GitHub pre-release
+        shell: pwsh
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          REPOSITORY: "${{ github.repository }}"
+          TAG: "${{ steps.meta.outputs.tag }}"
+          DEV_VERSION: "${{ steps.meta.outputs.dev_version }}"
+          BRANCH: "${{ steps.meta.outputs.branch }}"
+          SHORT_SHA: "${{ steps.meta.outputs.short_sha }}"
+          ASSET_NAME: "${{ steps.meta.outputs.asset_name }}"
+        run: |
+          $asset = Join-Path "release" $env:ASSET_NAME
+          if (-not (Test-Path -LiteralPath $asset)) { throw "Missing asset: $asset" }
+          $title = "Desktop Clock Native $env:DEV_VERSION development build ($env:BRANCH, $env:SHORT_SHA)"
+          gh release create $env:TAG $asset --prerelease --title $title --notes-file release/PRERELEASE_NOTES.md --target $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Could not create pre-release" }
+          $url = "https://github.com/$env:REPOSITORY/releases/download/$env:TAG/$env:ASSET_NAME"
+          Write-Host "PRERELEASE_URL=$url"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "## Development pre-release"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ""
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Direct download: [$env:ASSET_NAME]($url)"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ""
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Build version: $env:DEV_VERSION (development build, not stable)"
