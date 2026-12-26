@@ -1,0 +1,44 @@
+name: Weight 600 screenshots
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/weight-shots/**"
+      - ".github/workflows/weight-shots.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  weight-shots:
+    name: Render weight 600 before and after screenshots
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build weight screenshots tool
+        run: cmake --build build --config Release --target weight_shots --parallel
+      - name: Render screenshots
+        shell: pwsh
+        run: |
+          $exe = "build/bin/Release/weight_shots.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          & $exe docs/screenshots
+          if ($LASTEXITCODE -ne 0) { throw "weight_shots failed" }
+      - name: Commit screenshots when they changed
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots/weight-600-before.png docs/screenshots/weight-600-after.png
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Weight screenshots are already up to date."
+            exit 0
+          }
+          git commit -m "Update weight 600 before and after screenshots"
+          git push origin HEAD:refs/heads/main

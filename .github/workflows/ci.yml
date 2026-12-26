@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux-core:
+    name: Linux core build and tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DDESKTOPCLOCK_BUILD_APP=OFF -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+  windows-app:
+    name: Windows Release x64 build and tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Run tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Measure Settings open time (same window class as the app)
+        shell: pwsh
+        run: |
+          $exe = "build/tests/Release/settings_window_tests.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          & $exe
+          if ($LASTEXITCODE -ne 0) { throw "settings_window_tests failed" }
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = "build/bin/Release/DesktopClockNative.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $item = Get-Item $exe
+          Write-Host ("{0} bytes" -f $item.Length)
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+          if ($text -notmatch "PerMonitorV2") { throw "Manifest missing PerMonitorV2" }
+          if ($text -notmatch "asInvoker") { throw "Manifest missing asInvoker" }
+          if ($text -notmatch "longPathAware") { throw "Manifest missing longPathAware" }
+          if ($text -notmatch "activeCodePage") { throw "Manifest missing activeCodePage" }
+      - name: Upload executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopClockNative-windows-x64
+          path: build/bin/Release/DesktopClockNative.exe
+          if-no-files-found: error
+      - name: Render Settings screenshots (test renderer, not real Windows)
+        shell: pwsh
+        run: |
+          $exe = "build/bin/Release/settings_shots.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          & $exe settings-shots
+          if ($LASTEXITCODE -ne 0) { throw "settings_shots failed" }
+      - name: Upload Settings screenshots artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: settings-screenshots
+          path: settings-shots
+          if-no-files-found: error
+      - name: Measure idle memory, Settings memory and Settings open time
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/Measure-Process.ps1 -Executable build/bin/Release/DesktopClockNative.exe -StartupWaitSeconds 5 -IdleSeconds 10 -SettingsProbe -MaxAfterCloseDeltaMB 3
+      - name: Package release archive
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/Package-Release.ps1 -Executable build/bin/Release/DesktopClockNative.exe -Version 1.0.0 -OutputDirectory release
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopClockNative-1.0.0-windows-x64-release
+          path: release/DesktopClockNative-1.0.0-windows-x64.zip
+          if-no-files-found: error
+      - name: Long-run smoke test (repeated Settings opens)
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/Test-LongRun.ps1 -Executable build/bin/Release/DesktopClockNative.exe -DurationMinutes 2 -SampleSeconds 3 -SettingsEverySeconds 10 -StartupWaitSeconds 5 -OutputDirectory long-run-output
+      - name: Upload long-run smoke output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-run-smoke
+          path: long-run-output
+          if-no-files-found: warn
+      - name: Publish release on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          $existing = git ls-remote --tags origin "refs/tags/v1.0.0"
+          if (-not $existing) {
+            git tag v1.0.0 $env:GITHUB_SHA
+            git push origin "refs/tags/v1.0.0"
+            if ($LASTEXITCODE -ne 0) { throw "Could not push tag v1.0.0" }
+          }
+          gh release view v1.0.0 *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create v1.0.0 release/DesktopClockNative-1.0.0-windows-x64.zip `
+              --title "Desktop Clock Native 1.0.0" `
+              --notes-file docs/RELEASE_NOTES_1.0.0.md `
+              --latest
+            if ($LASTEXITCODE -ne 0) { throw "Could not create release v1.0.0" }
+          }

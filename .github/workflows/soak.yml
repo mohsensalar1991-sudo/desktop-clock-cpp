@@ -1,0 +1,54 @@
+name: Long soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "Soak duration in minutes (GitHub-hosted jobs stop at 6 hours; use 330 here, or 480 on the Windows 11 PC)"
+        required: false
+        default: "330"
+      sample_seconds:
+        description: "Sample interval in seconds"
+        required: false
+        default: "60"
+      settings_every_seconds:
+        description: "Seconds between Settings open and close cycles"
+        required: false
+        default: "300"
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    name: Windows Release x64 long-run soak
+    runs-on: windows-latest
+    timeout-minutes: 355
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Run long soak
+        shell: pwsh
+        env:
+          SOAK_DURATION_MINUTES: "${{ inputs.duration_minutes }}"
+          SOAK_SAMPLE_SECONDS: "${{ inputs.sample_seconds }}"
+          SOAK_SETTINGS_EVERY_SECONDS: "${{ inputs.settings_every_seconds }}"
+        run: |
+          pwsh -NoProfile -File tools/Test-LongRun.ps1 `
+            -Executable build/bin/Release/DesktopClockNative.exe `
+            -DurationMinutes $env:SOAK_DURATION_MINUTES `
+            -SampleSeconds $env:SOAK_SAMPLE_SECONDS `
+            -SettingsEverySeconds $env:SOAK_SETTINGS_EVERY_SECONDS `
+            -StartupWaitSeconds 5 `
+            -OutputDirectory long-run-output
+      - name: Upload soak output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-soak-output
+          path: long-run-output
+          if-no-files-found: warn

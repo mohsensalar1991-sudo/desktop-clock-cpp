@@ -1,0 +1,3 @@
+ANALOG_MEASURE digital privateWS_MB=4.85 workingSet_MB=23.15 privateBytes_MB=6.7 cpuPct=0 handles=226 threads=8
+ANALOG_MEASURE analog-no-second privateWS_MB=4.68 workingSet_MB=23.18 privateBytes_MB=6.48 cpuPct=0 handles=218 threads=8
+ANALOG_MEASURE analog-second privateWS_MB=5.16 workingSet_MB=23.68 privateBytes_MB=6.96 cpuPct=0.04882 handles=226 threads=8
